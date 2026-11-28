@@ -129,6 +129,8 @@ public class MainActivity extends Activity {
         buildFab();
         setContentView(root);
 
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_USER);
+        setupRotationGuard();
         store = new SiteStore(this, prefs);
         history = new HistoryStore(prefs);
         updater = new Updater(this, prefs);
@@ -155,8 +157,17 @@ public class MainActivity extends Activity {
         super.onSaveInstanceState(out);
         if (currentSite != null && picker.getVisibility() != View.VISIBLE) { web.saveState(out); out.putString("site", currentSite.id); }
     }
-    @Override protected void onPause() { super.onPause(); CookieManager.getInstance().flush(); if (history != null) history.save(); }
-    @Override protected void onResume() { super.onResume(); if (updater != null) updater.resumePendingInstall(); }
+    @Override protected void onPause() {
+        super.onPause();
+        CookieManager.getInstance().flush();
+        if (history != null) history.save();
+        if (rotationGuard != null) rotationGuard.disable();
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        if (updater != null) updater.resumePendingInstall();
+        if (rotationGuard != null && rotationGuard.canDetectOrientation()) { rotationGuard.enable(); }
+    }
 
     @Override
     public void onBackPressed() {
@@ -324,7 +335,7 @@ public class MainActivity extends Activity {
             fab.setVisibility(View.GONE);
             if (castBtn != null) castBtn.setVisibility(View.GONE);
             setFullscreenUi(true);
-            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            applyOrientation();
         }
 
         @Override public void onHideCustomView() { exitFullscreen(); }
@@ -376,7 +387,68 @@ public class MainActivity extends Activity {
         customCallback = null;
         setFabVisible(true);
         setFullscreenUi(false);
-        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        applyOrientation();
+    }
+
+    // ---------- Drehung selbst steuern ----------
+    // Android wertet den Lagesensor nicht aus, solange die App (im Vollbild) Querformat verlangt, und
+    // arbeitet danach mit einem veralteten Wert weiter. Darum folgt die App bei eingeschaltetem
+    // "Automatisch drehen" direkt dem Sensor; bei Drehsperre entscheidet weiter das System.
+    private android.view.OrientationEventListener rotationGuard;
+    private int heldTarget = Integer.MIN_VALUE;   // gewuenschte Ausrichtung laut Sensor
+    private long heldSince;
+    private int appliedOrientation = Integer.MIN_VALUE;
+
+    private void setupRotationGuard() {
+        rotationGuard = new android.view.OrientationEventListener(this) {
+            @Override public void onOrientationChanged(int deg) {
+                if (deg == ORIENTATION_UNKNOWN) return;
+                int target;
+                if (deg >= 240 && deg <= 300) target = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
+                else if (deg >= 60 && deg <= 120) target = ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE;
+                else if (deg <= 30 || deg >= 330) target = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+                else return; // schraeg oder kopfueber -> Ausrichtung beibehalten
+                if (target == heldTarget) return;
+                heldTarget = target;
+                heldSince = System.currentTimeMillis();
+                // nach 0,5 s pruefen, ob das Handy noch so gehalten wird (Sensor meldet sich evtl. nicht erneut)
+                final int t = target;
+                ui.postDelayed(() -> { if (heldTarget == t) applyOrientation(); }, 500);
+            }
+        };
+    }
+
+    /** Ausrichtung anhand Sensor, Vollbild und Drehsperre festlegen. */
+    private void applyOrientation() {
+        int want;
+        if (customView != null) {
+            // Vollbild: immer quer, aber die Seite folgt dem Handy
+            want = heldTarget == ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                ? ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                : heldTarget == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                    ? ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+        } else if (!autoRotateEnabled() || heldTarget == Integer.MIN_VALUE) {
+            want = ActivityInfo.SCREEN_ORIENTATION_USER; // Drehsperre bzw. noch kein Sensorwert: System entscheidet
+        } else {
+            want = heldTarget;
+        }
+        if (want != appliedOrientation) {
+            appliedOrientation = want;
+            setRequestedOrientation(want);
+        }
+    }
+
+    private long autoRotateCheckedAt;
+    private boolean autoRotateCached;
+
+    private boolean autoRotateEnabled() {
+        long now = System.currentTimeMillis();
+        if (now - autoRotateCheckedAt > 1000) {
+            autoRotateCheckedAt = now;
+            try { autoRotateCached = android.provider.Settings.System.getInt(getContentResolver(), android.provider.Settings.System.ACCELEROMETER_ROTATION) == 1; }
+            catch (Exception e) { autoRotateCached = false; }
+        }
+        return autoRotateCached;
     }
 
     // ---------- Cast-Knopf ueber dem Hauptknopf: nach 4 s ohne Beruehrung fast ausblenden ----------
