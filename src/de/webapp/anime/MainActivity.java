@@ -282,7 +282,7 @@ public class MainActivity extends Activity {
             if (clearHistoryPending && !"about:blank".equals(url)) { clearHistoryPending = false; v.clearHistory(); }
             maybeCaptureThumb(url);
             // Folgenseite besucht -> in den Verlauf
-            if (currentSite != null && !pageError && HistoryStore.looksLikeEpisode(url)) recordHistory(url, false);
+            if (currentSite != null && !pageError) { recordHistory(url, false, false); rememberLastPage(url, v.getTitle()); }
         }
     }
 
@@ -537,7 +537,7 @@ public class MainActivity extends Activity {
             final String page = currentPageUrl;
             ui.post(() -> {
                 if (!page.equals(currentPageUrl) || pos < 0 || dur <= 0) return;
-                if (history.find(page) == null) recordHistory(page, true);
+                if (history.find(page) == null) recordHistory(page, true, true); // echtes Video (> 2 Min.) -> immer merken
                 long now = System.currentTimeMillis();
                 boolean persist = now - lastPositionSave > 15000;
                 if (persist) lastPositionSave = now;
@@ -578,7 +578,7 @@ public class MainActivity extends Activity {
         streams.add(new Stream(url, type, referer != null ? referer : currentPageUrl));
         // Video laeuft auf dieser Seite -> als angesehen im Verlauf merken
         final String page = currentPageUrl;
-        ui.post(() -> { if (currentSite != null && page.startsWith("http") && page.equals(currentPageUrl)) recordHistory(page, true); });
+        ui.post(() -> { if (currentSite != null && page.startsWith("http") && page.equals(currentPageUrl)) recordHistory(page, true, false); });
         ui.post(() -> {
             updateBadge();
             if (sheet != null && sheet.isShowing()) fillSheet();
@@ -1231,10 +1231,41 @@ public class MainActivity extends Activity {
         setFabVisible(false);
     }
 
-    private void recordHistory(String url, boolean played) {
-        // Nur Folgen/Filme merken – Startseiten mit Trailern usw. nicht
-        if (!HistoryStore.looksLikeEpisode(url)) return;
-        history.record(url, web.getTitle(), currentSite != null ? currentSite.id : null, played);
+    /**
+     * Folge merken. Adressen, die nach einer Folge aussehen, schon beim Oeffnen; alle anderen Seiten nur,
+     * wenn dort wirklich ein Video (> 2 Min.) laeuft – so landen Startseiten mit Trailern nicht im Verlauf.
+     */
+    private void recordHistory(String url, boolean played, boolean realVideo) {
+        if (url == null || !url.startsWith("http")) return;
+        if (!HistoryStore.looksLikeEpisode(url) && !realVideo && history.find(url) == null) return;
+        history.record(url, web.getTitle(), siteIdFor(url), played);
+    }
+
+    /** Gespeicherte Seite, zu der eine Adresse gehoert (auch wenn sie ueber den Verlauf geoeffnet wurde). */
+    private String siteIdFor(String url) {
+        if (currentSite != null && store.byId(currentSite.id) != null) return currentSite.id;
+        for (SiteStore.Site x : store.sites) if (sameSite(x.url, url)) return x.id;
+        return null;
+    }
+
+    /** Zuletzt besuchte Seite je Webseite (fuer "Zuletzt: …" auf der Kachel). */
+    private void rememberLastPage(String url, String title) {
+        if (url == null || !url.startsWith("http")) return;
+        String id = siteIdFor(url);
+        SiteStore.Site s = id != null ? store.byId(id) : null;
+        if (s == null || !sameSite(url, s.url)) return;
+        s.lastUrl = url;
+        s.lastTitle = title == null || title.startsWith("http") ? "" : title;
+        s.lastTime = System.currentTimeMillis();
+        store.save();
+    }
+
+    /** Neuester Verlaufseintrag einer Webseite, oder null. */
+    private HistoryStore.Entry lastEntryFor(SiteStore.Site s) {
+        for (HistoryStore.Entry e : history.entries) {
+            if (s.id.equals(e.siteId) || (e.siteId == null && sameSite(e.url, s.url))) return e;
+        }
+        return null;
     }
 
     /** Eine Folge aus dem Verlauf oeffnen (passende gespeicherte Seite suchen). */
@@ -1476,6 +1507,29 @@ public class MainActivity extends Activity {
         h.setSingleLine(true);
         h.setEllipsize(TextUtils.TruncateAt.END);
         info.addView(h);
+
+        // "Zuletzt: …" – direkt dorthin zurueck, wo man auf dieser Webseite war
+        HistoryStore.Entry last = lastEntryFor(s);
+        String lastLabel = null, lastUrl = null;
+        if (last != null && (s.lastTime <= last.time + 60000 || s.lastUrl == null)) {
+            lastLabel = last.series + " · " + last.label();
+            lastUrl = last.url;
+        } else if (s.lastUrl != null && !s.lastUrl.equals(s.url) && !s.lastUrl.equals(s.url + "/")) {
+            lastLabel = s.lastTitle == null || s.lastTitle.isEmpty() ? s.lastUrl : s.lastTitle;
+            lastUrl = s.lastUrl;
+        }
+        if (lastLabel != null) {
+            final String target = lastUrl;
+            TextView lr = text("▶  " + lastLabel, 12, 0xFFA9A4FF, true);
+            lr.setMaxLines(2);
+            lr.setEllipsize(TextUtils.TruncateAt.END);
+            lr.setPadding(dp(10), dp(8), dp(10), dp(8));
+            lr.setBackground(rounded(0xFF2C2A36, 8));
+            lr.setOnClickListener(v -> openSite(s, target)); // eigener Klick: nicht die Kachel-Startseite
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.topMargin = dp(8);
+            info.addView(lr, lp);
+        }
         t.addView(info);
         t.setOnClickListener(v -> openSite(s));
         t.setOnLongClickListener(v -> { siteMenu(s); return true; });
@@ -1572,7 +1626,7 @@ public class MainActivity extends Activity {
                 boolean urlChanged = !u.equals(s.url);
                 s.name = n;
                 s.url = u;
-                if (urlChanged) { s.thumbTime = 0; store.thumbFile(s).delete(); }
+                if (urlChanged) { s.thumbTime = 0; store.thumbFile(s).delete(); s.lastUrl = null; s.lastTitle = ""; }
                 store.save();
                 fillPicker();
             }

@@ -19,6 +19,8 @@ final class SiteStore {
     static final class Site {
         String id, name, url;
         long thumbTime;
+        String lastUrl, lastTitle; // zuletzt besuchte Seite
+        long lastTime;
         Site(String id, String name, String url, long thumbTime) { this.id = id; this.name = name; this.url = url; this.thumbTime = thumbTime; }
     }
 
@@ -40,7 +42,11 @@ final class SiteStore {
             JSONArray a = new JSONArray(prefs.getString("sites", "[]"));
             for (int i = 0; i < a.length(); i++) {
                 JSONObject o = a.getJSONObject(i);
-                sites.add(new Site(o.getString("id"), o.optString("name"), o.getString("url"), o.optLong("thumbTime")));
+                Site s = new Site(o.getString("id"), o.optString("name"), o.getString("url"), o.optLong("thumbTime"));
+                s.lastUrl = o.optString("lastUrl", null);
+                s.lastTitle = o.optString("lastTitle", "");
+                s.lastTime = o.optLong("lastTime");
+                sites.add(s);
             }
         } catch (Exception ignored) {}
         // Uebernahme aus Version <= 1.4 (nur eine Seite unter "url")
@@ -55,7 +61,8 @@ final class SiteStore {
         JSONArray a = new JSONArray();
         try {
             for (Site s : sites) {
-                a.put(new JSONObject().put("id", s.id).put("name", s.name).put("url", s.url).put("thumbTime", s.thumbTime));
+                a.put(new JSONObject().put("id", s.id).put("name", s.name).put("url", s.url).put("thumbTime", s.thumbTime)
+                    .put("lastUrl", s.lastUrl).put("lastTitle", s.lastTitle).put("lastTime", s.lastTime));
             }
         } catch (Exception ignored) {}
         prefs.edit().putString("sites", a.toString()).apply();

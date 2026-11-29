@@ -39,9 +39,18 @@ final class HistoryStore {
     }
 
     private static final int MAX = 300;
-    private static final Pattern SEASON = Pattern.compile("(?:staffel|season)-(\\d+)", Pattern.CASE_INSENSITIVE);
-    private static final Pattern EPISODE = Pattern.compile("(?:episode|folge|ep)-(\\d+)", Pattern.CASE_INSENSITIVE);
-    private static final Pattern MOVIE = Pattern.compile("/filme?/(?:film-(\\d+))?", Pattern.CASE_INSENSITIVE);
+    private static final int CI = Pattern.CASE_INSENSITIVE;
+    // --- Adressmuster (verschiedene Seiten) ---
+    private static final Pattern SEASON = Pattern.compile("(?:staffel|season|saison)[-_/=]?(\\d+)", CI);
+    private static final Pattern EPISODE = Pattern.compile("(?:episode|episoden|folge|ep|e)[-_/=]?(\\d+)(?!\\d)", CI);
+    private static final Pattern SXE = Pattern.compile("(?<![a-z0-9])s(\\d{1,2})[-_. ]?e(\\d{1,4})(?!\\d)", CI);      // s01e05
+    private static final Pattern NXN = Pattern.compile("(?<![0-9a-z])(\\d{1,2})x(\\d{1,4})(?![0-9a-z])", CI);          // 1x05
+    private static final Pattern SERIE_NUM = Pattern.compile("/(?:serie|series|anime|show|tv)/([^/]+)/(\\d{1,2})/(\\d{1,4})(?=[-/]|$)", CI); // bs.to
+    private static final Pattern MOVIE = Pattern.compile("/filme?/(?:film-(\\d+))?", CI);
+    // --- Titelmuster ---
+    private static final Pattern T_SXE = Pattern.compile("\\bS(\\d{1,2})\\s*E(\\d{1,4})\\b", CI);
+    private static final Pattern T_SEASON = Pattern.compile("\\b(?:Staffel|Season|Saison)\\s*(\\d+)", CI);
+    private static final Pattern T_EPISODE = Pattern.compile("\\b(?:Episode|Folge|Ep\\.?)\\s*(\\d+)", CI);
 
     private final SharedPreferences prefs;
     final List<Entry> entries = new ArrayList<>(); // neueste zuerst
@@ -85,9 +94,14 @@ final class HistoryStore {
     /** Sieht die Adresse nach einer einzelnen Folge / einem Film aus? */
     static boolean looksLikeEpisode(String url) {
         if (url == null) return false;
-        String p = Uri.parse(url).getPath();
+        Uri u = Uri.parse(url);
+        String p = u.getPath();
         if (p == null) return false;
-        return EPISODE.matcher(p).find() || p.matches("(?i).*/filme?/film-\\d+.*");
+        String q = u.getQuery() == null ? "" : u.getQuery();
+        return Pattern.compile("(?:episode|folge|ep)[-_/]\\d+(?!\\d)", CI).matcher(p).find()
+            || SXE.matcher(p).find() || NXN.matcher(p).find() || SERIE_NUM.matcher(p).find()
+            || Pattern.compile("(?:^|&)(?:ep|episode|folge)=\\d+", CI).matcher(q).find()
+            || p.matches("(?i).*/filme?/film-\\d+.*");
     }
 
     /** Folge speichern bzw. aktualisieren (gleiche Adresse wird nach oben geschoben). */
@@ -116,30 +130,91 @@ final class HistoryStore {
         Uri u = Uri.parse(url);
         String host = u.getHost() == null ? "" : u.getHost().replaceFirst("^www\\.", "");
         String path = u.getPath() == null ? "" : u.getPath();
+        String query = u.getQuery() == null ? "" : u.getQuery();
+        String title = pageTitle == null || pageTitle.startsWith("http") ? "" : pageTitle.trim();
         Matcher m;
-        if ((m = SEASON.matcher(path)).find()) e.season = Integer.parseInt(m.group(1));
-        if ((m = EPISODE.matcher(path)).find()) e.episode = Integer.parseInt(m.group(1));
-        if ((m = MOVIE.matcher(path)).find()) { e.movie = true; if (m.group(1) != null) e.episode = Integer.parseInt(m.group(1)); }
+        String seriesPath = null;
 
-        // Serie = Pfad bis vor "/staffel-…" bzw. "/filme…"
-        String seriesPath = path.replaceFirst("(?i)/(staffel|season)-\\d+.*$", "").replaceFirst("(?i)/filme?(/.*)?$", "")
-            .replaceFirst("(?i)/(episode|folge|ep)-\\d+.*$", "");
-        e.seriesKey = host + seriesPath;
-        e.title = pageTitle == null ? "" : pageTitle;
-
-        String name = null;
-        if (pageTitle != null && !pageTitle.startsWith("http")) {
-            // z. B. "Episode 1 Staffel 2 von Skeleton Knight in Another World | AniWorld.to - …"
-            Matcher t = Pattern.compile("\\bvon (.+?)\\s*(\\||$)").matcher(pageTitle);
-            if (t.find()) name = t.group(1).trim();
+        // 1. Adresse auswerten (verschiedene Seiten-Schemata)
+        if ((m = SERIE_NUM.matcher(path)).find()) {                       // /serie/Naruto/1/5-Titel (bs.to)
+            e.season = Integer.parseInt(m.group(2));
+            e.episode = Integer.parseInt(m.group(3));
+            seriesPath = path.substring(0, m.start(2) - 1);
+        } else if ((m = SXE.matcher(path)).find()) {                      // …-s01e05
+            e.season = Integer.parseInt(m.group(1));
+            e.episode = Integer.parseInt(m.group(2));
+            seriesPath = path.substring(0, m.start()).replaceAll("[-_./]+$", "");
+        } else if ((m = NXN.matcher(path)).find()) {                      // …-1x05
+            e.season = Integer.parseInt(m.group(1));
+            e.episode = Integer.parseInt(m.group(2));
+            seriesPath = path.substring(0, m.start()).replaceAll("[-_./]+$", "");
+        } else {
+            if ((m = SEASON.matcher(path)).find()) e.season = Integer.parseInt(m.group(1));
+            Matcher ep = Pattern.compile("(?:episode|folge|ep)[-_/]?(\\d+)(?!\\d)", CI).matcher(path);
+            if (ep.find()) e.episode = Integer.parseInt(ep.group(1));
+            Matcher qe = Pattern.compile("(?:^|&)(?:ep|episode|folge)=(\\d+)", CI).matcher(query);
+            if (e.episode < 0 && qe.find()) e.episode = Integer.parseInt(qe.group(1));
+            Matcher qs = Pattern.compile("(?:^|&)(?:s|season|staffel)=(\\d+)", CI).matcher(query);
+            if (e.season < 0 && qs.find()) e.season = Integer.parseInt(qs.group(1));
+            if ((m = MOVIE.matcher(path)).find() && path.matches("(?i).*/filme?/film-\\d+.*")) {
+                e.movie = true;
+                if (m.group(1) != null) e.episode = Integer.parseInt(m.group(1));
+            }
+            if (e.season >= 0 || e.episode >= 0 || e.movie) {
+                seriesPath = path.replaceFirst("(?i)/(staffel|season|saison)[-_/]?\\d+.*$", "").replaceFirst("(?i)/filme?(/.*)?$", "")
+                    .replaceFirst("(?i)[-_/](episode|folge|ep)[-_/]?\\d+.*$", "");
+            }
         }
-        if (name == null || name.isEmpty()) {
+
+        // 2. Titel auswerten (fehlende Staffel/Folge ergaenzen)
+        if (!title.isEmpty()) {
+            if ((m = T_SXE.matcher(title)).find()) {
+                if (e.season < 0) e.season = Integer.parseInt(m.group(1));
+                if (e.episode < 0) e.episode = Integer.parseInt(m.group(2));
+            }
+            if (e.season < 0 && (m = T_SEASON.matcher(title)).find()) e.season = Integer.parseInt(m.group(1));
+            if (e.episode < 0 && (m = T_EPISODE.matcher(title)).find()) e.episode = Integer.parseInt(m.group(1));
+        }
+        e.title = title;
+
+        // 3. Serienname: "… von Serie | Seite" (AniWorld/s.to), sonst aus dem Titel, sonst aus der Adresse
+        String name = null;
+        if (!title.isEmpty()) {
+            Matcher t = Pattern.compile("\\bvon (.+?)\\s*(\\||$)").matcher(title);
+            if (t.find()) name = t.group(1).trim();
+            else name = seriesFromTitle(title);
+        }
+        if ((name == null || name.isEmpty()) && seriesPath != null) {
             String slug = seriesPath.replaceAll("/+$", "");
             slug = slug.substring(slug.lastIndexOf('/') + 1);
-            name = prettySlug(slug.isEmpty() ? host : slug);
+            if (!slug.isEmpty()) name = prettySlug(slug);
         }
+        if (name == null || name.isEmpty()) name = host;
         e.series = name;
+
+        // 4. Serien-Schluessel (gruppiert Folgen einer Serie fuer "Weiterschauen")
+        //    Allgemeine Pfade wie "/watch" oder "/stream" (Folge steckt im ?ep=…) -> nach Serienname gruppieren
+        boolean genericPath = seriesPath == null
+            || seriesPath.replaceAll("/+$", "").matches("(?i)(/(watch|stream|streams|play|player|video|videos|v|embed|e|anime|serie|series|show|tv))*");
+        if (!genericPath) e.seriesKey = host + seriesPath;
+        else e.seriesKey = host + "/" + name.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9äöüß]+", "-");
         return e;
+    }
+
+    /** "Naruto – Staffel 1 Folge 5 | Seite.de" -> "Naruto" */
+    static String seriesFromTitle(String title) {
+        // 1. Staffel/Folge-Angaben entfernen (S01E05, 1x05, "Staffel 1", "Folge 5" …)
+        String t = title.replaceAll("(?i)\\bS\\d{1,2}\\s*E\\d{1,4}\\b", " ")
+            .replaceAll("(?i)(?<![0-9a-z])\\d{1,2}x\\d{1,4}(?![0-9a-z])", " ")
+            .replaceAll("(?i)\\b(Staffel|Season|Saison|Episode|Folge|Ep\\.?)\\s*\\d+\\b", " ");
+        // 2. An Trennern teilen ("Serie - … - Seitenname", "Serie | Seite") – der erste Teil mit Buchstaben ist die Serie
+        String best = "";
+        for (String part : t.split("\\s+[|–—-]\\s+|\\s*\\|\\s*")) {
+            String p = part.replaceAll("(?i)\\b(stream|streams|online|ansehen|anschauen|kostenlos|gratis|deutsch|german|ger sub|ger dub|watch|free|hd|full)\\b", " ")
+                .replaceAll("[\\s:–—-]+$", "").replaceAll("^[\\s:–—-]+", "").replaceAll("\\s{2,}", " ").trim();
+            if (p.matches(".*\\p{L}.*")) { best = p; break; }
+        }
+        return best;
     }
 
     static String prettySlug(String slug) {
@@ -157,7 +232,7 @@ final class HistoryStore {
         List<Entry> res = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (Entry e : entries) {
-            if (e.episode < 0 && !e.movie) continue;
+            if (e.episode < 0 && !e.movie && !e.played) continue; // Folgen, Filme und alles, wo wirklich ein Video lief
             if (seen.add(e.seriesKey.toLowerCase(Locale.ROOT))) res.add(e);
             if (res.size() >= max) break;
         }
@@ -167,9 +242,27 @@ final class HistoryStore {
     /** Adresse der naechsten Folge (episode-N -> episode-N+1), sonst null. */
     static String nextUrl(Entry e) {
         if (e.movie || e.episode < 0) return null;
-        Matcher m = Pattern.compile("((?:episode|folge|ep)-)(\\d+)", Pattern.CASE_INSENSITIVE).matcher(e.url);
-        if (!m.find()) return null;
-        return e.url.substring(0, m.start()) + m.group(1) + (Integer.parseInt(m.group(2)) + 1) + e.url.substring(m.end());
+        String u = e.url;
+        Matcher m;
+        // /serie/Name/1/5-Titel  ->  /serie/Name/1/6  (Titel der naechsten Folge ist unbekannt)
+        if ((m = Pattern.compile("(/(?:serie|series|anime|show|tv)/[^/]+/\\d{1,2}/)(\\d{1,4})(?:-[^/?#]*)?", CI).matcher(u)).find())
+            return u.substring(0, m.start()) + m.group(1) + (Integer.parseInt(m.group(2)) + 1) + u.substring(m.end());
+        if ((m = Pattern.compile("((?<![a-z0-9])s\\d{1,2}[-_. ]?e)(\\d{1,4})(?!\\d)", CI).matcher(u)).find())
+            return replaceNum(u, m, 2);
+        if ((m = Pattern.compile("((?<![0-9a-z])\\d{1,2}x)(\\d{1,4})(?![0-9a-z])", CI).matcher(u)).find())
+            return replaceNum(u, m, 2);
+        if ((m = Pattern.compile("((?:episode|folge|ep)[-_/]?)(\\d+)(?!\\d)", CI).matcher(u)).find())
+            return replaceNum(u, m, 2);
+        if ((m = Pattern.compile("([?&](?:ep|episode|folge)=)(\\d+)", CI).matcher(u)).find())
+            return replaceNum(u, m, 2);
+        return null;
+    }
+
+    private static String replaceNum(String u, Matcher m, int g) {
+        String num = m.group(g);
+        String next = String.valueOf(Integer.parseInt(num) + 1);
+        while (next.length() < num.length()) next = "0" + next; // fuehrende Nullen erhalten (e05 -> e06)
+        return u.substring(0, m.start(g)) + next + u.substring(m.end(g));
     }
 
     Entry find(String url) {
