@@ -196,16 +196,62 @@ public class MainActivity extends Activity {
         s.setUserAgentString(s.getUserAgentString().replace("; wv)", ")").replaceAll("Version/\\S+ ", ""));
         userAgent = s.getUserAgentString();
         applyPopupSetting();
+        disguiseWebView(s);
 
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
         cm.setAcceptThirdPartyCookies(web, true);
 
         web.addJavascriptInterface(new Bridge(), "WebAppTools");
+        // Positions-Skript + Videoerkennung in JEDES Fenster (auch Hoster-iframes), ohne die Seiten nachzuladen
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            try {
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, FrameInjector.TIME_JS + FRAME_SCAN_JS,
+                    java.util.Collections.singleton("*"));
+                frameScripts = true;
+            } catch (Throwable ignored) {}
+        }
         web.setWebViewClient(new Client());
         web.setWebChromeClient(new Chrome());
         web.setDownloadListener((url, ua, contentDisposition, mime, length) ->
             downloadFile(url, web.getUrl(), URLUtil.guessFileName(url, contentDisposition, mime)));
+    }
+
+    /** Videoerkennung fuer eingebettete Fenster (meldet <video>-Quellen an die App). */
+    private static final String FRAME_SCAN_JS =
+        "(function(){if(window.__watScan)return;window.__watScan=1;var seen={};function scan(){try{"
+        + "var vs=document.querySelectorAll('video,video source');for(var i=0;i<vs.length;i++){var e=vs[i];"
+        + "var u=e.currentSrc||e.src;if(u&&/^https?:/.test(u)&&!seen[u]){seen[u]=1;WebAppTools.report(u,location.href)}}}catch(x){}}"
+        + "setInterval(scan,3000)})();";
+    private boolean frameScripts;
+
+    /**
+     * Die WebView als normalen Chrome-Browser auftreten lassen. Sonst verraet sie sich ueber die Kennung
+     * "X-Requested-With: <App-Name>" und den Browsernamen "Android WebView" in den Client-Hints –
+     * Bot-Schutz (VOE, AniWorld-Schranke, Cloudflare) zeigt dann eine Menschen-Abfrage.
+     */
+    private void disguiseWebView(WebSettings s) {
+        try {
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                androidx.webkit.WebSettingsCompat.setRequestedWithHeaderOriginAllowList(s, java.util.Collections.<String>emptySet());
+                android.util.Log.i("WebApp", "X-Requested-With aus, Liste=" + androidx.webkit.WebSettingsCompat.getRequestedWithHeaderOriginAllowList(s));
+            } else android.util.Log.i("WebApp", "REQUESTED_WITH_HEADER_ALLOW_LIST nicht unterstuetzt");
+        } catch (Throwable t) { android.util.Log.w("WebApp", "requestedWith", t); }
+        try {
+            if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.USER_AGENT_METADATA)) {
+                androidx.webkit.UserAgentMetadata m = androidx.webkit.WebSettingsCompat.getUserAgentMetadata(s);
+                List<androidx.webkit.UserAgentMetadata.BrandVersion> brands = new ArrayList<>();
+                for (androidx.webkit.UserAgentMetadata.BrandVersion b : m.getBrandVersionList()) {
+                    if (b.getBrand() != null && b.getBrand().toLowerCase(Locale.ROOT).contains("webview")) {
+                        brands.add(new androidx.webkit.UserAgentMetadata.BrandVersion.Builder(b).setBrand("Google Chrome").build());
+                    } else {
+                        brands.add(b);
+                    }
+                }
+                androidx.webkit.WebSettingsCompat.setUserAgentMetadata(s,
+                    new androidx.webkit.UserAgentMetadata.Builder(m).setBrandVersionList(brands).build());
+            }
+        } catch (Throwable ignored) {}
     }
 
     private void applyPopupSetting() {
@@ -233,10 +279,13 @@ public class MainActivity extends Activity {
         public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
             String url = r.getUrl().toString();
             if (adblock && AdBlocker.isAdRequest(r.getUrl().getHost(), r.getUrl().getPath(), host(currentPageUrl))) return empty();
+            if (adblock && !r.isForMainFrame() && AdBlocker.isTrafficTrap(url)) return empty();
             String ref = r.getRequestHeaders() != null ? r.getRequestHeaders().get("Referer") : null;
             detect(url, ref, false);
-            // Eingebettete Fenster (Video-Hoster): Positions-Skript einfuegen
-            if (FrameInjector.wants(r)) {
+            // Hinweis: Seiten werden NICHT mehr selbst nachgeladen (Bot-Schutz wie bei VOE erkennt das).
+            // Das Positions-Skript kommt ueber addDocumentStartJavaScript in alle Fenster (setupWebView).
+            // Nur bei sehr alten WebViews ohne diese Funktion: altes Verfahren als Rueckfall.
+            if (!frameScripts && FrameInjector.wants(r)) {
                 WebResourceResponse inj = FrameInjector.load(r, userAgent);
                 if (inj != null) return inj;
             }

@@ -35,12 +35,15 @@ Run "$bt\aapt2.exe" @('link', '-I', $jar, '--manifest', "$root\AndroidManifest.x
 
 Write-Host '3/6 Java kompilieren'
 $src = Get-ChildItem "$root\src", "$out\gen" -Recurse -Filter *.java | ForEach-Object { $_.FullName }
+# Mitgelieferte Bibliotheken (libs\*.jar, z. B. androidx.webkit)
+$libs = @(Get-ChildItem "$root\libs" -Filter *.jar -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+$cp = (@($jar) + $libs) -join ';'
 Run "$jdk\bin\javac.exe" (@('-nowarn', '-encoding', 'UTF-8', '--release', '8',
-    '-classpath', $jar, '-d', "$out\classes") + $src)
+    '-classpath', $cp, '-d', "$out\classes") + $src)
 
 Write-Host '4/6 DEX erzeugen'
 $classes = Get-ChildItem "$out\classes" -Recurse -Filter *.class | ForEach-Object { $_.FullName }
-Run "$bt\d8.bat" (@('--release', '--min-api', '24', '--lib', $jar, '--output', "$out\dex") + $classes)
+Run "$bt\d8.bat" (@('--release', '--min-api', '24', '--lib', $jar, '--output', "$out\dex") + $classes + $libs)
 
 Write-Host '5/6 APK packen + ausrichten'
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem

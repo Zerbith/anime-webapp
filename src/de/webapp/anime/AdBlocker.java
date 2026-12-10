@@ -51,6 +51,18 @@ final class AdBlocker {
         "[id^=\"taboola-\"],.OUTBRAIN,[class*=\"ad-banner\"],[class*=\"adsbox\"],[id*=\"ad-banner\"]," +
         "a[href*=\"/aff_c?\"],a[href*=\"exoclick\"],a[href*=\"popads\"]{display:none!important}";
 
+    /**
+     * Werbe-Weiterleitungen (Monetag "Fake-Captcha"/Traffic-Verteiler), die das Hoster-Fenster
+     * auf eine Werbeseite umleiten, z. B. /l/DMP_picture_captcha?s=..  oder  /xyz/83540?param_4=..&param_5=..
+     * Die Domains wechseln staendig, das URL-Muster bleibt.
+     */
+    private static final java.util.regex.Pattern TRAP = java.util.regex.Pattern.compile(
+        "(/l/DMP_[a-z_]*captcha)|([?&]param_4=\\d+&param_5=)", java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    static boolean isTrafficTrap(String url) {
+        return url != null && TRAP.matcher(url).find();
+    }
+
     private AdBlocker() {}
 
     static boolean isAd(String host) {
