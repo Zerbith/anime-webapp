@@ -18,6 +18,7 @@ import java.util.regex.Pattern;
 final class HistoryStore {
     static final class Entry {
         String url, title, series, seriesKey, siteId;
+        String ref; // Folgen-Adresse, die auf der Seite verlinkt ist (z. B. /watch/123 -> /titel/season/1/episode/1)
         int season = -1, episode = -1;
         boolean movie, played;
         long time;
@@ -74,6 +75,7 @@ final class HistoryStore {
                 e.time = o.optLong("time");
                 e.pos = o.optDouble("pos", -1);
                 e.dur = o.optDouble("dur", -1);
+                e.ref = o.optString("ref", null);
                 entries.add(e);
             }
         } catch (Exception ignored) {}
@@ -85,7 +87,7 @@ final class HistoryStore {
             for (Entry e : entries) {
                 a.put(new JSONObject().put("url", e.url).put("title", e.title).put("series", e.series).put("key", e.seriesKey)
                     .put("site", e.siteId).put("s", e.season).put("e", e.episode).put("movie", e.movie)
-                    .put("played", e.played).put("time", e.time).put("pos", e.pos).put("dur", e.dur));
+                    .put("played", e.played).put("time", e.time).put("pos", e.pos).put("dur", e.dur).put("ref", e.ref));
             }
         } catch (Exception ignored) {}
         prefs.edit().putString("history", a.toString()).apply();
@@ -106,9 +108,25 @@ final class HistoryStore {
 
     /** Folge speichern bzw. aktualisieren (gleiche Adresse wird nach oben geschoben). */
     Entry record(String url, String pageTitle, String siteId, boolean played) {
+        return record(url, pageTitle, siteId, played, null);
+    }
+
+    /**
+     * Wie oben; ref = Folgen-Adresse, die auf der Seite verlinkt ist. Dann kommen Staffel/Folge/Serie aus ref
+     * (fuer Seiten wie /watch/1548726, deren Adresse nichts ueber die Folge verraet), gespeichert wird aber url.
+     */
+    Entry record(String url, String pageTitle, String siteId, boolean played, String ref) {
         Entry old = null;
         for (Entry e : entries) if (e.url.equals(url)) { old = e; break; }
-        Entry e = parse(url, pageTitle);
+        if (ref == null && old != null) ref = old.ref;
+        Entry e;
+        if (ref != null && !ref.equals(url)) {
+            e = parse(ref, pageTitle);
+            e.url = url;
+            e.ref = ref;
+        } else {
+            e = parse(url, pageTitle);
+        }
         e.siteId = siteId;
         e.played = played || (old != null && old.played);
         if (old != null) {
@@ -211,6 +229,7 @@ final class HistoryStore {
         String best = "";
         for (String part : t.split("\\s+[|–—-]\\s+|\\s*\\|\\s*")) {
             String p = part.replaceAll("(?i)\\b(stream|streams|online|ansehen|anschauen|kostenlos|gratis|deutsch|german|ger sub|ger dub|watch|free|hd|full)\\b", " ")
+                .replaceAll("\\s*\\((19|20)\\d{2}\\)", "")  // "Breaking Bad (2008)" -> "Breaking Bad"
                 .replaceAll("[\\s:–—-]+$", "").replaceAll("^[\\s:–—-]+", "").replaceAll("\\s{2,}", " ").trim();
             if (p.matches(".*\\p{L}.*")) { best = p; break; }
         }
@@ -242,7 +261,7 @@ final class HistoryStore {
     /** Adresse der naechsten Folge (episode-N -> episode-N+1), sonst null. */
     static String nextUrl(Entry e) {
         if (e.movie || e.episode < 0) return null;
-        String u = e.url;
+        String u = e.ref != null ? e.ref : e.url; // /watch/123 -> naechste Folge ueber die verlinkte Folgen-Adresse
         Matcher m;
         // /serie/Name/1/5-Titel  ->  /serie/Name/1/6  (Titel der naechsten Folge ist unbekannt)
         if ((m = Pattern.compile("(/(?:serie|series|anime|show|tv)/[^/]+/\\d{1,2}/)(\\d{1,4})(?:-[^/?#]*)?", CI).matcher(u)).find())

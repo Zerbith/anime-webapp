@@ -206,7 +206,7 @@ public class MainActivity extends Activity {
         // Positions-Skript + Videoerkennung in JEDES Fenster (auch Hoster-iframes), ohne die Seiten nachzuladen
         if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
             try {
-                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, FrameInjector.TIME_JS + FRAME_SCAN_JS,
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, FrameInjector.TIME_JS + FRAME_SCAN_JS + AdBlocker.OVERLAY_JS,
                     java.util.Collections.singleton("*"));
                 frameScripts = true;
             } catch (Throwable ignored) {}
@@ -331,8 +331,53 @@ public class MainActivity extends Activity {
             if (clearHistoryPending && !"about:blank".equals(url)) { clearHistoryPending = false; v.clearHistory(); }
             maybeCaptureThumb(url);
             // Folgenseite besucht -> in den Verlauf
-            if (currentSite != null && !pageError) { recordHistory(url, false, false); rememberLastPage(url, v.getTitle()); }
+            if (currentSite != null && !pageError) pageReady(url);
         }
+
+        /**
+         * Seitenwechsel ohne Neuladen (Single-Page-Apps wie moflix-stream): onPageStarted/onPageFinished kommen
+         * dann nicht, nur diese Meldung. Aktuelle Seite umstellen und den Verlauf nachziehen, sobald der Titel steht.
+         */
+        @Override
+        public void doUpdateVisitedHistory(WebView v, String url, boolean isReload) {
+            if (url == null || !url.startsWith("http") || url.equals(currentPageUrl)) return;
+            streams.clear(); updateBadge(); lastPosition = -1;
+            currentPageUrl = url;
+            ui.postDelayed(() -> {
+                if (url.equals(currentPageUrl) && currentSite != null && !pageError) pageReady(url);
+            }, 1500);
+        }
+    }
+
+    /**
+     * Sucht auf der Seite den Link zur gerade gezeigten Folge (".../season/1/episode/1", "staffel-2/episode-4" …),
+     * fuer Seiten, deren Adresse selbst nichts ueber die Folge verraet (z. B. /watch/1548726).
+     * Bevorzugt Links nahe der Hauptueberschrift; sonst nur, wenn es genau einen solchen Link gibt.
+     */
+    private static final String EP_LINK_JS =
+        "(function(){var re=/(staffel|season|saison)[-_\\/]?\\d+.*(episode|folge|ep)[-_\\/]?\\d+/i;"
+        + "if(re.test(location.pathname))return '';"
+        + "function links(root){var r=[];root.querySelectorAll('a[href]').forEach(function(a){"
+        + "if(a.closest('nav,footer,aside,[role=dialog]'))return;"
+        + "try{var u=new URL(a.getAttribute('href'),location.href);if(u.host===location.host&&re.test(u.pathname)&&r.indexOf(u.href)<0)r.push(u.href)}catch(e){}});return r}"
+        + "var h=document.querySelector('h1');if(h){var n=h;for(var i=0;i<4&&n;i++){n=n.parentElement;if(!n)break;var l=links(n);"
+        + "if(l.length===1)return l[0];if(l.length>1)break}}"
+        + "var all=links(document);return all.length===1?all[0]:''})()";
+
+    /** Seite fertig (normal geladen oder per Single-Page-Wechsel): Verlauf + "Zuletzt" aktualisieren. */
+    private void pageReady(String url) {
+        final String title = web.getTitle();
+        if (HistoryStore.looksLikeEpisode(url)) {
+            recordHistory(url, false, false, null);
+            rememberLastPage(url, title);
+            return;
+        }
+        web.evaluateJavascript(EP_LINK_JS, res -> {
+            if (!url.equals(currentPageUrl)) return;
+            String ref = res == null ? "" : res.replaceAll("^\"|\"$", "").replace("\\/", "/");
+            recordHistory(url, false, false, ref.startsWith("http") ? ref : null);
+            rememberLastPage(url, web.getTitle());
+        });
     }
 
     private static String jsString(String s) {
@@ -600,6 +645,10 @@ public class MainActivity extends Activity {
         public double getResume() {
             try { return history.getPosition(currentPageUrl); } catch (Exception e) { return -1; }
         }
+
+        /** Werbeblocker an? (fuer das Klick-Faenger-Skript in den Fenstern) */
+        @android.webkit.JavascriptInterface
+        public boolean adblockOn() { return adblock; }
 
         @android.webkit.JavascriptInterface
         public void resumed(double pos) {
@@ -1285,9 +1334,14 @@ public class MainActivity extends Activity {
      * wenn dort wirklich ein Video (> 2 Min.) laeuft – so landen Startseiten mit Trailern nicht im Verlauf.
      */
     private void recordHistory(String url, boolean played, boolean realVideo) {
+        recordHistory(url, played, realVideo, null);
+    }
+
+    /** ref = auf der Seite verlinkte Folgen-Adresse (siehe EP_LINK_JS) oder null. */
+    private void recordHistory(String url, boolean played, boolean realVideo, String ref) {
         if (url == null || !url.startsWith("http")) return;
-        if (!HistoryStore.looksLikeEpisode(url) && !realVideo && history.find(url) == null) return;
-        history.record(url, web.getTitle(), siteIdFor(url), played);
+        if (!HistoryStore.looksLikeEpisode(url) && ref == null && !realVideo && history.find(url) == null) return;
+        history.record(url, web.getTitle(), siteIdFor(url), played, ref);
     }
 
     /** Gespeicherte Seite, zu der eine Adresse gehoert (auch wenn sie ueber den Verlauf geoeffnet wurde). */
